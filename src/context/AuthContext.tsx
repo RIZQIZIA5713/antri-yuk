@@ -317,7 +317,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const hostUri =
       Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost;
-    const redirectTo = hostUri ? `exp://${hostUri}` : makeRedirectUri();
+    const scheme = hostUri?.includes("on.expo.app") ? "exps" : "exp";
+    const redirectTo = hostUri ? `${scheme}://${hostUri}` : makeRedirectUri();
 
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: "google",
