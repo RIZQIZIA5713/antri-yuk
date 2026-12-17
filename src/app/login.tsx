@@ -18,7 +18,7 @@ import { GoogleIcon } from "../components/GoogleIcon";
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { isLoggedIn, login, loginWithEmail, loginWithGoogle } = useAuth();
+  const { isLoggedIn, loginWithEmail, loginWithGoogle } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -45,16 +45,15 @@ export default function LoginScreen() {
     setErrorMsg(null);
     const trimmed = identifier.trim();
     if (!trimmed || !password.trim()) {
-      const msg = "Masukkan email atau nomor HP dan password.";
+      const msg = "Masukkan email dan password.";
       setErrorMsg(msg);
       notify("Lengkapi data", msg);
       return;
     }
 
-    const isPhoneOnly = /^[+\d][\d\s-]{6,}$/.test(trimmed);
-    if (isPhoneOnly) {
-      login("pengguna@antriyuk.id", "Pengguna AntriYuk", trimmed);
-      router.replace("/(tabs)/home");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      const msg = "Masukkan alamat email yang valid.";
+      setErrorMsg(msg);
       return;
     }
 
@@ -66,8 +65,11 @@ export default function LoginScreen() {
         notify("Gagal Masuk", result.error);
         return;
       }
-
-      router.replace("/(tabs)/home");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal masuk. Coba lagi.";
+      setErrorMsg(msg);
+      notify("Gagal Masuk", msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -92,14 +94,20 @@ export default function LoginScreen() {
       <StatusBar barStyle="dark-content" />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "web" ? undefined : "padding"}
       >
         <ScrollView
+          style={{ flex: 1 }}
           contentContainerStyle={[
             commonStyles.container,
-            { flexGrow: 1, justifyContent: "center" },
+            {
+              flexGrow: 1,
+              justifyContent: focused ? "flex-start" : "center",
+              paddingBottom: 24,
+            },
           ]}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View
@@ -163,7 +171,7 @@ export default function LoginScreen() {
               onChangeText={setIdentifier}
               onFocus={() => setFocused("identifier")}
               onBlur={() => setFocused(null)}
-              placeholder="Email atau Nomor HP"
+              placeholder="Email"
               placeholderTextColor={colors.textLight}
               keyboardType="email-address"
               autoCapitalize="none"

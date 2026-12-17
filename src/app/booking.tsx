@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { colors, commonStyles } from "../styles/theme";
-import { getPlaceById, type PlaceItem } from "../data/places";
+import type { PlaceItem } from "../data/places";
 import { fetchPlaceById, takeQueueTicket } from "../services/antriyukApi";
 import { useAuth } from "../context/AuthContext";
 
@@ -37,19 +37,13 @@ type ExtendedPlace = Omit<PlaceItem, "services"> & {
   services?: RawService[];
 };
 
-const FALLBACK_SERVICES: ServiceOption[] = [
-  { id: "pemeriksaan-umum", name: "Pemeriksaan Umum", queueCount: 0, duration: "± 15 menit", minutes: 15 },
-];
-
 function showAlert(title: string, message: string, onConfirm?: () => void) {
   if (Platform.OS === "web") {
     window.alert(`${title}\n\n${message}`);
     onConfirm?.();
     return;
   }
-  Alert.alert(title, message, [
-    { text: "OK", onPress: () => onConfirm?.() },
-  ]);
+  Alert.alert(title, message, [{ text: "OK", onPress: () => onConfirm?.() }]);
 }
 
 export default function BookingScreen() {
@@ -65,19 +59,28 @@ export default function BookingScreen() {
     ? params.service[0]
     : params.service;
 
-  const [place, setPlace] = useState<ExtendedPlace | undefined>(() =>
-    rawId ? (getPlaceById(String(rawId)) as ExtendedPlace | undefined) : undefined,
-  );
+  const [place, setPlace] = useState<ExtendedPlace | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!rawId) return;
     let active = true;
-    fetchPlaceById(String(rawId)).then((data) => {
-      if (active && data) {
-        setPlace(data as ExtendedPlace);
-      }
-    });
+    fetchPlaceById(rawId)
+      .then((data) => {
+        if (active) {
+          setPlace(data);
+          setLoaded(true);
+          setLoadError("");
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setPlace(null);
+          setLoaded(true);
+          setLoadError("Gagal memuat layanan.");
+        }
+      });
     return () => {
       active = false;
     };
@@ -85,7 +88,7 @@ export default function BookingScreen() {
 
   const serviceOptions = useMemo<ServiceOption[]>(() => {
     if (place?.services && place.services.length > 0) {
-      return place.services.map((s, i) => {
+      return place.services.map((s) => {
         const parsedMins =
           typeof s.estimatedMinutes === "number"
             ? s.estimatedMinutes
@@ -100,36 +103,29 @@ export default function BookingScreen() {
         return {
           id: String(s.id ?? s.name.toLowerCase().replace(/\s+/g, "-")),
           name: s.name,
-          queueCount: s.queueCount ?? s.queue ?? i,
+          queueCount: s.queueCount ?? s.queue ?? 0,
           duration: durationLabel,
           minutes: parsedMins,
         };
       });
     }
-    return FALLBACK_SERVICES;
+    return [];
   }, [place]);
 
   const [selectedServiceName, setSelectedServiceName] = useState<string>(
-    rawService || serviceOptions[0]?.name || "Pemeriksaan Umum",
+    rawService || "",
   );
-
-  useEffect(() => {
-    if (rawService) {
-      setSelectedServiceName(rawService);
-    } else if (serviceOptions[0]) {
-      setSelectedServiceName(serviceOptions[0].name);
-    }
-  }, [rawService, serviceOptions]);
 
   const activeService =
     serviceOptions.find((s) => s.name === selectedServiceName) ||
     serviceOptions[0];
 
   const yourPosition = (activeService?.queueCount ?? 0) + 1;
-  const totalMinutes = (activeService?.minutes ?? 15) * Math.max(1, yourPosition - 1);
+  const totalMinutes =
+    (activeService?.minutes ?? 15) * Math.max(0, yourPosition - 1);
 
   const handleConfirmBooking = async () => {
-    if (!place || !activeService || submitting) return;
+    if (!place || !place.isOpen || !activeService || submitting) return;
 
     if (!userId) {
       showAlert(
@@ -180,9 +176,18 @@ export default function BookingScreen() {
   if (!place) {
     return (
       <SafeAreaView style={commonStyles.screen} edges={["top"]}>
-        <View style={[commonStyles.container, { flex: 1, justifyContent: "center" }]}>
+        <View
+          style={[
+            commonStyles.container,
+            { flex: 1, justifyContent: "center" },
+          ]}
+        >
           <View style={commonStyles.card}>
-            <Text style={commonStyles.cardTitle}>Data tempat tidak ditemukan</Text>
+            <Text style={commonStyles.cardTitle}>
+              {!loaded
+                ? "Memuat layanan..."
+                : loadError || "Data tempat tidak ditemukan"}
+            </Text>
             <Pressable
               style={[commonStyles.button, { marginTop: 14 }]}
               onPress={() => router.back()}
@@ -198,7 +203,9 @@ export default function BookingScreen() {
   return (
     <SafeAreaView style={commonStyles.screen} edges={["top"]}>
       <StatusBar barStyle="dark-content" />
-      <ScrollView contentContainerStyle={[commonStyles.container, { paddingBottom: 32 }]}>
+      <ScrollView
+        contentContainerStyle={[commonStyles.container, { paddingBottom: 32 }]}
+      >
         <View
           style={{
             flexDirection: "row",
@@ -220,7 +227,9 @@ export default function BookingScreen() {
               justifyContent: "center",
             }}
           >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text }}>
+            <Text
+              style={{ fontSize: 16, fontWeight: "700", color: colors.text }}
+            >
               ←
             </Text>
           </Pressable>
@@ -256,7 +265,9 @@ export default function BookingScreen() {
             <Text style={[commonStyles.cardTitle, { fontSize: 15 }]}>
               {place.name}
             </Text>
-            <Text style={[commonStyles.cardText, { fontSize: 12.5, marginTop: 2 }]}>
+            <Text
+              style={[commonStyles.cardText, { fontSize: 12.5, marginTop: 2 }]}
+            >
               {activeService?.name}
             </Text>
           </View>
@@ -272,8 +283,11 @@ export default function BookingScreen() {
               <Pressable
                 key={item.id}
                 onPress={() => setSelectedServiceName(item.name)}
+                disabled={submitting}
                 style={{
-                  backgroundColor: selected ? colors.accentCream : colors.surface,
+                  backgroundColor: selected
+                    ? colors.accentCream
+                    : colors.surface,
                   borderWidth: selected ? 1.5 : 1,
                   borderColor: selected ? colors.primary : colors.border,
                   borderRadius: 14,
@@ -327,7 +341,13 @@ export default function BookingScreen() {
                   }}
                 >
                   {selected ? (
-                    <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>
+                    <Text
+                      style={{
+                        color: "#FFFFFF",
+                        fontSize: 12,
+                        fontWeight: "800",
+                      }}
+                    >
                       ✓
                     </Text>
                   ) : null}
@@ -404,17 +424,25 @@ export default function BookingScreen() {
           Ringkasan
         </Text>
         <View style={[commonStyles.card, { marginBottom: 14, gap: 10 }]}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+          <View
+            style={{ flexDirection: "row", justifyContent: "space-between" }}
+          >
             <Text style={commonStyles.cardText}>Tempat</Text>
-            <Text style={{ fontWeight: "700", color: colors.text }}>{place.name}</Text>
+            <Text style={{ fontWeight: "700", color: colors.text }}>
+              {place.name}
+            </Text>
           </View>
-          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+          <View
+            style={{ flexDirection: "row", justifyContent: "space-between" }}
+          >
             <Text style={commonStyles.cardText}>Layanan</Text>
             <Text style={{ fontWeight: "700", color: colors.text }}>
               {activeService?.name}
             </Text>
           </View>
-          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+          <View
+            style={{ flexDirection: "row", justifyContent: "space-between" }}
+          >
             <Text style={commonStyles.cardText}>Estimasi Waktu</Text>
             <Text style={{ fontWeight: "700", color: colors.text }}>
               ± {totalMinutes} menit
@@ -432,18 +460,31 @@ export default function BookingScreen() {
             marginBottom: 18,
           }}
         >
-          <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 17 }}>
-            ⓘ Pastikan data yang Anda pilih sudah benar sebelum mengambil antrean.
+          <Text
+            style={{
+              fontSize: 12,
+              color: colors.textSecondary,
+              lineHeight: 17,
+            }}
+          >
+            ⓘ Pastikan data yang Anda pilih sudah benar sebelum mengambil
+            antrean.
           </Text>
         </View>
 
         <Pressable
           style={[commonStyles.button, submitting && { opacity: 0.7 }]}
           onPress={handleConfirmBooking}
-          disabled={submitting}
+          disabled={submitting || !place.isOpen || !activeService}
         >
           <Text style={commonStyles.buttonText}>
-            {submitting ? "Menyimpan Antrean..." : "Ambil Antrean"}
+            {submitting
+              ? "Menyimpan Antrean..."
+              : !place.isOpen
+                ? "Tempat Sedang Tutup"
+                : !activeService
+                  ? "Layanan Tidak Tersedia"
+                  : "Ambil Antrean"}
           </Text>
         </Pressable>
       </ScrollView>

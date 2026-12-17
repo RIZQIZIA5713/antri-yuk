@@ -13,13 +13,15 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { colors, commonStyles } from "../styles/theme";
 import {
   cancelQueueTicket,
-  deleteQueueTicket,
+  deleteOwnQueueTicket,
   fetchQueueById,
 } from "../services/antriyukApi";
+import { useAuth } from "../context/AuthContext";
 import type { Queue, QueueStatus } from "../data/queues";
 
 export default function TicketScreen() {
   const router = useRouter();
+  const { userId } = useAuth();
   const params = useLocalSearchParams<{
     queueId?: string | string[];
     id?: string | string[];
@@ -34,38 +36,34 @@ export default function TicketScreen() {
 
   const pick = (val?: string | string[]) => (Array.isArray(val) ? val[0] : val);
 
-  const rawQueueId = pick(params.queueId) || pick(params.id);
+  const rawQueueId = pick(params.queueId);
   const numericQueueId = Number(rawQueueId);
-  const hasRealQueueId = Boolean(numericQueueId && !Number.isNaN(numericQueueId));
+  const hasRealQueueId = Number.isSafeInteger(numericQueueId) && numericQueueId > 0;
 
   const [liveQueue, setLiveQueue] = useState<Queue | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [processing, setProcessing] = useState(false);
 
   useEffect(() => {
     if (!hasRealQueueId) return;
     let active = true;
-    fetchQueueById(numericQueueId).then((data) => {
-      if (active && data) setLiveQueue(data);
+    fetchQueueById(numericQueueId, userId).then((data) => {
+      if (active) { setLiveQueue(data); setLoaded(true); }
     });
     return () => {
       active = false;
     };
-  }, [hasRealQueueId, numericQueueId]);
+  }, [hasRealQueueId, numericQueueId, userId]);
 
-  const placeId = String(liveQueue?.placeId ?? pick(params.id) ?? "");
-  const placeName = liveQueue?.placeName ?? pick(params.placeName) ?? "Tempat Layanan";
-  const serviceName = liveQueue?.serviceName ?? pick(params.serviceName) ?? "Layanan";
-  const ticketNumber = liveQueue?.number ?? pick(params.ticketNumber) ?? "-";
-  const position = String(liveQueue?.position ?? pick(params.position) ?? "0");
-  const estimatedMinutes = String(
-    liveQueue?.estimatedTime ?? pick(params.estimatedMinutes) ?? "0",
-  );
-  const status: QueueStatus =
-    liveQueue?.status ?? ((pick(params.status) as QueueStatus) || "Menunggu");
-  const currentServing =
-    liveQueue?.currentServingNumber ??
-    pick(params.currentServingNumber) ??
-    "A-001";
+  const verified = liveQueue?.id === numericQueueId ? liveQueue : null;
+  const placeId = String(verified?.placeId ?? "");
+  const placeName = verified?.placeName ?? "";
+  const serviceName = verified?.serviceName ?? "";
+  const ticketNumber = verified?.number ?? "";
+  const position = String(verified?.position ?? 0);
+  const estimatedMinutes = String(verified?.estimatedTime ?? 0);
+  const status: QueueStatus = verified?.status ?? "Menunggu";
+  const currentServing = verified?.currentServingNumber ?? "-";
 
   const isDanger = status === "Dibatalkan";
   const isActive = status === "Menunggu" || status === "Dipanggil";
@@ -86,10 +84,10 @@ export default function TicketScreen() {
   };
 
   const executeCancel = async () => {
-    if (!hasRealQueueId) return;
+    if (!verified) return;
     setProcessing(true);
     try {
-      await cancelQueueTicket(numericQueueId);
+      await cancelQueueTicket(numericQueueId, userId);
       setLiveQueue((prev) =>
         prev
           ? { ...prev, status: "Dibatalkan", position: 0, estimatedTime: 0 }
@@ -118,10 +116,10 @@ export default function TicketScreen() {
   };
 
   const executeDelete = async () => {
-    if (!hasRealQueueId) return;
+    if (!verified) return;
     setProcessing(true);
     try {
-      await deleteQueueTicket(numericQueueId);
+      await deleteOwnQueueTicket(numericQueueId, userId);
       notify("Tiket Dihapus", `Tiket ${ticketNumber} telah dihapus permanen.`);
       router.replace("/(tabs)/history");
     } catch (err: any) {
@@ -143,6 +141,21 @@ export default function TicketScreen() {
       { text: "Hapus", style: "destructive", onPress: () => void executeDelete() },
     ]);
   };
+
+  if (!verified) {
+    return (
+      <SafeAreaView style={commonStyles.screen} edges={["top"]}>
+        <View style={commonStyles.container}>
+          <Text style={commonStyles.cardTitle}>
+            {hasRealQueueId && !loaded ? "Memuat tiket..." : "Tiket tidak ditemukan atau akses ditolak."}
+          </Text>
+          <Pressable style={commonStyles.button} onPress={() => router.replace("/(tabs)/queues")}>
+            <Text style={commonStyles.buttonText}>Kembali ke Antrean</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={commonStyles.screen} edges={["top"]}>

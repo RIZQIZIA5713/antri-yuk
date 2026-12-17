@@ -2,8 +2,8 @@ export type QueueStatus = "Menunggu" | "Dipanggil" | "Selesai" | "Dibatalkan";
 
 export type Queue = {
   id: number;
-  placeId: number;
-  serviceId: number;
+  placeId: number | string;
+  serviceId: number | string;
   placeName: string;
   serviceName: string;
   number: string;

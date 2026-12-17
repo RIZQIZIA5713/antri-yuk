@@ -1,21 +1,22 @@
 import {
   createContext,
   useContext,
+  useCallback,
   useEffect,
   useState,
+  useRef,
   type ReactNode,
 } from "react";
 import { Platform } from "react-native";
 import type { Session } from "@supabase/supabase-js";
 import * as WebBrowser from "expo-web-browser";
 import { makeRedirectUri } from "expo-auth-session";
-import Constants from "expo-constants";
+import { isRunningInExpoGo } from "expo";
 import { supabase } from "../lib/supabase";
 
 WebBrowser.maybeCompleteAuthSession();
 
-const DEFAULT_AVATAR =
-  "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80";
+const DEFAULT_AVATAR = "";
 
 export type UserRole = "super_admin" | "admin" | "user";
 
@@ -35,7 +36,6 @@ type AuthContextType = {
   isSuperAdmin: boolean;
   isAdminOrAbove: boolean;
   avatarUri: string;
-  login: (identifier?: string, customName?: string, phone?: string) => void;
   loginWithEmail: (email: string, password: string) => Promise<AuthResult>;
   loginWithGoogle: () => Promise<AuthResult>;
   registerWithEmail: (params: {
@@ -59,13 +59,12 @@ let cachedIp: string | null = null;
 
 async function getClientIp(): Promise<string | null> {
   if (cachedIp) return cachedIp;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
     const res = await fetch("https://api.ipify.org?format=json", {
       signal: controller.signal,
     });
-    clearTimeout(timeout);
     if (!res.ok) return null;
     const json = await res.json();
     if (typeof json?.ip === "string") {
@@ -75,6 +74,8 @@ async function getClientIp(): Promise<string | null> {
     return null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -122,47 +123,156 @@ function formatNameFromIdentifier(identifier: string): string {
     .join(" ");
 }
 
-function translateAuthError(message: string): string {
+function translateAuthError(
+  error: unknown,
+  fallback = "Terjadi kesalahan. Silakan coba lagi.",
+): string {
+  const obj = error && typeof error === "object" ? error : null;
+  const code =
+    obj && "code" in obj && typeof obj.code === "string" ? obj.code : "";
+  const message =
+    typeof error === "string"
+      ? error
+      : obj && "message" in obj && typeof obj.message === "string"
+        ? obj.message
+        : "";
   const lower = message.toLowerCase();
-  if (lower.includes("invalid login credentials")) {
+
+  if (
+    code === "invalid_credentials" ||
+    lower.includes("invalid login credentials")
+  ) {
     return "Email atau password salah.";
   }
-  if (lower.includes("email not confirmed")) {
-    return "Email belum dikonfirmasi. Cek kotak masuk email Anda atau matikan 'Confirm email' di Supabase.";
+  if (code === "email_not_confirmed" || lower.includes("email not confirmed")) {
+    return "Email belum dikonfirmasi. Cek kotak masuk email Anda.";
   }
-  if (lower.includes("user already registered")) {
+  if (
+    ["user_already_exists", "email_exists"].includes(code) ||
+    lower.includes("user already registered")
+  ) {
     return "Email ini sudah terdaftar. Silakan masuk menggunakan akun tersebut.";
   }
-  if (lower.includes("password should be at least")) {
-    return "Password minimal 6 karakter.";
+  if (
+    code === "over_email_send_rate_limit" ||
+    lower.includes("email rate limit")
+  ) {
+    return "Batas pengiriman email tercapai. Tunggu beberapa saat sebelum mencoba lagi.";
   }
-  if (lower.includes("unable to validate email address")) {
+  if (
+    code === "over_request_rate_limit" ||
+    lower.includes("rate limit") ||
+    lower.includes("too many requests")
+  ) {
+    return "Terlalu banyak percobaan. Silakan tunggu dan coba lagi.";
+  }
+  if (
+    code === "weak_password" ||
+    lower.includes("password should be at least")
+  ) {
+    return "Password belum memenuhi syarat keamanan.";
+  }
+  if (
+    code === "email_address_invalid" ||
+    lower.includes("unable to validate email address") ||
+    lower.includes("invalid email")
+  ) {
     return "Format email tidak valid.";
   }
-  return message;
+  if (
+    code === "email_address_not_authorized" ||
+    code === "email_address_not_allowed" ||
+    lower.includes("email address not authorized")
+  ) {
+    return "Alamat email tidak diizinkan oleh layanan pengiriman email.";
+  }
+  if (["signup_disabled", "email_provider_disabled"].includes(code)) {
+    return "Pendaftaran menggunakan email sedang tidak tersedia.";
+  }
+  if (
+    code === "provider_disabled" ||
+    lower.includes("provider is not enabled") ||
+    lower.includes("unsupported provider")
+  ) {
+    return "Metode login ini belum diaktifkan.";
+  }
+  if (
+    [
+      "flow_state_expired",
+      "flow_state_not_found",
+      "session_not_found",
+      "refresh_token_not_found",
+    ].includes(code)
+  ) {
+    return "Sesi autentikasi tidak valid atau kedaluwarsa. Silakan masuk kembali.";
+  }
+  if (
+    code === "access_denied" ||
+    lower.includes("access_denied") ||
+    lower.includes("access denied")
+  ) {
+    return "Akses ditolak atau proses login dibatalkan.";
+  }
+  if (
+    lower.includes("network request failed") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("network error") ||
+    lower.includes("timeout")
+  ) {
+    return "Koneksi bermasalah. Periksa internet Anda dan coba lagi.";
+  }
+  return fallback;
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidPhone(phone: string): boolean {
+  return (
+    /^\+?\d[\d\s()-]*$/.test(phone) &&
+    /^\+?\d{8,15}$/.test(phone.replace(/[\s()-]/g, ""))
+  );
+}
+
+function isValidAvatar(avatar: string): boolean {
+  if (!avatar) return true;
+  try {
+    const url = new URL(avatar);
+    return (
+      url.protocol === "https:" &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
 }
 
 function extractParamsFromUrl(url: string): Record<string, string> {
-  const params: Record<string, string> = {};
-  const queryIndex = url.indexOf("?");
+  const params: Record<string, string> = Object.create(null);
   const hashIndex = url.indexOf("#");
-
-  const queryPart =
-    queryIndex !== -1
-      ? url.slice(queryIndex + 1, hashIndex !== -1 ? hashIndex : undefined)
+  const queryIndex = url.indexOf("?");
+  const query =
+    queryIndex !== -1 && (hashIndex === -1 || queryIndex < hashIndex)
+      ? url.slice(queryIndex + 1, hashIndex === -1 ? undefined : hashIndex)
       : "";
-  const hashPart = hashIndex !== -1 ? url.slice(hashIndex + 1) : "";
-
-  for (const part of [queryPart, hashPart]) {
+  const hash = hashIndex === -1 ? "" : url.slice(hashIndex + 1);
+  for (const part of [query, hash]) {
     if (!part) continue;
     for (const pair of part.split("&")) {
-      const [rawKey, rawValue] = pair.split("=");
-      if (rawKey && rawValue !== undefined) {
-        params[decodeURIComponent(rawKey)] = decodeURIComponent(rawValue);
-      }
+      const separator = pair.indexOf("=");
+      if (separator === -1) continue;
+      const key = decodeURIComponent(
+        pair.slice(0, separator).replace(/\+/g, " "),
+      );
+      const value = decodeURIComponent(
+        pair.slice(separator + 1).replace(/\+/g, " "),
+      );
+      if (key) params[key] = value;
     }
   }
-
   return params;
 }
 
@@ -176,13 +286,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [userRole, setUserRole] = useState<UserRole>("user");
   const [avatarUri, setAvatarUri] = useState<string>(DEFAULT_AVATAR);
 
-  const isSuperAdmin = userRole === "super_admin";
-  const isAdminOrAbove = userRole === "super_admin" || userRole === "admin";
+  const sessionRevision = useRef(0);
+  const currentUserId = useRef<string | null>(null);
+  const authBusy = useRef(false);
 
-  const applySupabaseSession = async (session: Session | null) => {
-    if (!session?.user) return;
+  const runAuth = async (
+    task: () => Promise<AuthResult>,
+  ): Promise<AuthResult> => {
+    if (authBusy.current)
+      return { error: "Proses autentikasi sedang berlangsung." };
+    authBusy.current = true;
+    try {
+      return await task();
+    } catch (error) {
+      return {
+        error: translateAuthError(
+          error,
+          "Autentikasi gagal. Silakan coba lagi.",
+        ),
+      };
+    } finally {
+      authBusy.current = false;
+    }
+  };
+  const isSuperAdmin =
+    isLoggedIn && Boolean(userId) && userRole === "super_admin";
+  const isAdminOrAbove =
+    isLoggedIn &&
+    Boolean(userId) &&
+    (userRole === "super_admin" || userRole === "admin");
+
+  const applySupabaseSession = useCallback(async (session: Session | null) => {
+    const revision = ++sessionRevision.current;
+    if (!session?.user) {
+      currentUserId.current = null;
+      setIsLoggedIn(false);
+      setUserId(null);
+      setUserEmail(null);
+      setUserName(null);
+      setUserPhone(null);
+      setUserRole("user");
+      setAvatarUri(DEFAULT_AVATAR);
+      setIsReady(true);
+      return;
+    }
 
     const user = session.user;
+    const isNewUser = currentUserId.current !== user.id;
+    if (isNewUser) {
+      setUserRole("user");
+      setAvatarUri(DEFAULT_AVATAR);
+    }
+    currentUserId.current = user.id;
     setIsLoggedIn(true);
     setUserId(user.id);
     setUserEmail(user.email ?? null);
@@ -202,96 +357,108 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? meta.picture
           : undefined;
 
-    setUserName(
-      metaName || formatNameFromIdentifier(user.email || "Pengguna AntriYuk"),
-    );
-    setUserPhone(metaPhone || null);
-    if (metaAvatar) setAvatarUri(metaAvatar);
+    // Jangan timpa profil yang sudah diedit saat token diperbarui.
+    if (isNewUser) {
+      setUserName(
+        metaName || formatNameFromIdentifier(user.email || "Pengguna AntriYuk"),
+      );
+      setUserPhone(metaPhone || null);
+      setAvatarUri(metaAvatar || DEFAULT_AVATAR);
+    }
 
     try {
-      const { data: profile } = await supabase
+      const { data: profile, error } = await supabase
         .from("profiles")
         .select("name, email, phone, avatar_url, role")
         .eq("id", user.id)
         .maybeSingle();
 
+      if (revision !== sessionRevision.current) return;
+      if (error) {
+        setUserRole("user");
+        return;
+      }
       if (profile) {
         if (profile.name) setUserName(profile.name);
-        if (profile.email) setUserEmail(profile.email);
         if (profile.phone !== undefined) setUserPhone(profile.phone);
-        if (profile.avatar_url) setAvatarUri(profile.avatar_url);
+        // String kosong berarti pengguna memilih inisial, bukan foto bawaan.
+        if (typeof profile.avatar_url === "string")
+          setAvatarUri(profile.avatar_url);
+        else if (isNewUser) setAvatarUri(metaAvatar || DEFAULT_AVATAR);
         if (
           profile.role === "super_admin" ||
           profile.role === "admin" ||
           profile.role === "user"
         ) {
           setUserRole(profile.role);
+        } else {
+          setUserRole("user");
         }
+      } else {
+        setUserRole("user");
       }
     } catch {
-      // Abaikan jika tabel profiles belum tersedia
+      if (revision === sessionRevision.current) setUserRole("user");
+    } finally {
+      if (revision === sessionRevision.current) setIsReady(true);
     }
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
 
-    supabase.auth
-      .getSession()
-      .then(async ({ data }) => {
-        if (!active) return;
-        if (data.session) {
-          await applySupabaseSession(data.session);
-        }
-      })
-      .finally(() => {
-        if (active) setIsReady(true);
-      });
-
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const invalidateSession = () => {
+      sessionRevision.current++;
+    };
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session) {
-        void applySupabaseSession(session);
-      } else {
-        setIsLoggedIn(false);
-        setUserId(null);
-        setUserEmail(null);
-        setUserName(null);
-        setUserPhone(null);
-        setUserRole("user");
-        setAvatarUri(DEFAULT_AVATAR);
+      if (!active) return;
+      if (pending !== undefined) clearTimeout(pending);
+      // Invalidate older profile requests when auth changes.
+      invalidateSession();
+      // Do not await Supabase queries inside the auth callback.
+      if (!session) {
+        void applySupabaseSession(null);
+        return;
       }
+      pending = setTimeout(() => {
+        if (!active) return;
+        void applySupabaseSession(session);
+      }, 0);
     });
 
     return () => {
       active = false;
+      if (pending !== undefined) clearTimeout(pending);
+      invalidateSession();
       subscription.unsubscribe();
     };
-  }, []);
+  }, [applySupabaseSession]);
 
-  const login = (identifier?: string, customName?: string, phone?: string) => {
-    const trimmed = identifier?.trim() || "pengguna@antriyuk.id";
-    setIsLoggedIn(true);
-    setUserId(null);
-    setUserEmail(trimmed);
-    setUserName(customName?.trim() || formatNameFromIdentifier(trimmed));
-    setUserPhone(phone?.trim() || null);
-    setUserRole("user");
-  };
-
-  const loginWithEmail = async (
+  const loginWithEmail = (
     email: string,
     password: string,
-  ): Promise<AuthResult> => {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
+  ): Promise<AuthResult> =>
+    runAuth(async () => {
+      const cleanEmail = email.trim();
+      if (!isValidEmail(cleanEmail))
+        return { error: "Masukkan alamat email yang valid." };
+      if (!password.trim()) return { error: "Masukkan password." };
 
-    if (error) return { error: translateAuthError(error.message) };
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
 
-    if (data.session) {
+      if (error)
+        return {
+          error: translateAuthError(error, "Gagal masuk. Silakan coba lagi."),
+        };
+      if (!data.session)
+        return { error: "Sesi login tidak ditemukan. Silakan coba lagi." };
+
       await applySupabaseSession(data.session);
       void writeAudit({
         actorId: data.session.user.id,
@@ -299,92 +466,118 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         action: "login",
         description: `Login email: ${data.session.user.email}`,
       });
-    }
-
-    return { error: null };
-  };
-
-  const loginWithGoogle = async (): Promise<AuthResult> => {
-    if (Platform.OS === "web") {
-      const redirectTo = window.location.origin;
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: { redirectTo },
-      });
-      if (error) return { error: translateAuthError(error.message) };
       return { error: null };
-    }
-
-    const hostUri =
-      Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost;
-    const redirectTo = hostUri ? `exp://${hostUri}` : makeRedirectUri();
-
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo, skipBrowserRedirect: true },
     });
 
-    if (error || !data?.url) {
-      return {
-        error: translateAuthError(
-          error?.message || "Gagal memulai login Google.",
-        ),
-      };
-    }
-
-    const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
-    if (result.type !== "success" || !result.url) {
-      return { error: null };
-    }
-
-    const params = extractParamsFromUrl(result.url);
-    if (params.error_description || params.error) {
-      return { error: params.error_description || params.error };
-    }
-
-    if (params.code) {
-      const { data: sessionData, error: exchangeError } =
-        await supabase.auth.exchangeCodeForSession(params.code);
-      if (exchangeError) {
-        return { error: translateAuthError(exchangeError.message) };
-      }
-      if (sessionData.session) {
-        await applySupabaseSession(sessionData.session);
-        void writeAudit({
-          actorId: sessionData.session.user.id,
-          actorEmail: sessionData.session.user.email,
-          action: "login_google",
-          description: `Login Google: ${sessionData.session.user.email}`,
+  const loginWithGoogle = (): Promise<AuthResult> =>
+    runAuth(async () => {
+      if (Platform.OS === "web") {
+        const redirectTo = window.location.origin;
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: { redirectTo },
         });
+        if (error)
+          return {
+            error: translateAuthError(error, "Gagal memulai login Google."),
+          };
+        return { error: null };
       }
-      return { error: null };
-    }
 
-    if (params.access_token && params.refresh_token) {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.setSession({
+      if (isRunningInExpoGo()) {
+        return {
+          error:
+            "Login Google memerlukan Development Build. Gunakan email dan password selama pengujian di Expo Go.",
+        };
+      }
+
+      const redirectTo = makeRedirectUri({
+        scheme: "antriyuk",
+        path: "login",
+        native: "antriyuk://login",
+      });
+
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo, skipBrowserRedirect: true },
+      });
+
+      if (error || !data?.url) {
+        return {
+          error: translateAuthError(error, "Gagal memulai login Google."),
+        };
+      }
+
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        redirectTo,
+      );
+      if (result.type !== "success" || !result.url) {
+        return { error: "Login Google dibatalkan atau tidak selesai." };
+      }
+
+      if (result.url.split(/[?#]/)[0] !== redirectTo.split(/[?#]/)[0]) {
+        return { error: "Alamat kembali login Google tidak valid." };
+      }
+
+      const params = extractParamsFromUrl(result.url);
+      if (params.error_description || params.error || params.error_code) {
+        return {
+          error: translateAuthError(
+            {
+              code: params.error_code || params.error,
+              message: params.error_description,
+            },
+            "Login Google gagal. Periksa konfigurasi OAuth dan coba lagi.",
+          ),
+        };
+      }
+
+      let session: Session | null = null;
+
+      if (params.code) {
+        const response = await supabase.auth.exchangeCodeForSession(
+          params.code,
+        );
+        if (response.error) {
+          return {
+            error: translateAuthError(
+              response.error,
+              "Gagal menyelesaikan login Google.",
+            ),
+          };
+        }
+        session = response.data.session;
+      } else if (params.access_token && params.refresh_token) {
+        const response = await supabase.auth.setSession({
           access_token: params.access_token,
           refresh_token: params.refresh_token,
         });
-      if (sessionError) {
-        return { error: translateAuthError(sessionError.message) };
+        if (response.error) {
+          return {
+            error: translateAuthError(
+              response.error,
+              "Gagal menyimpan sesi Google.",
+            ),
+          };
+        }
+        session = response.data.session;
       }
-      if (sessionData.session) {
-        await applySupabaseSession(sessionData.session);
-        void writeAudit({
-          actorId: sessionData.session.user.id,
-          actorEmail: sessionData.session.user.email,
-          action: "login_google",
-          description: `Login Google: ${sessionData.session.user.email}`,
-        });
-      }
+
+      if (!session)
+        return { error: "Sesi login Google tidak ditemukan. Coba lagi." };
+
+      await applySupabaseSession(session);
+      void writeAudit({
+        actorId: session.user.id,
+        actorEmail: session.user.email,
+        action: "login_google",
+        description: `Login Google: ${session.user.email}`,
+      });
       return { error: null };
-    }
+    });
 
-    return { error: "Sesi login Google tidak ditemukan. Coba lagi." };
-  };
-
-  const registerWithEmail = async ({
+  const registerWithEmail = ({
     name,
     email,
     phone,
@@ -394,34 +587,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string;
     phone?: string;
     password: string;
-  }): Promise<AuthResult> => {
-    const cleanName = name.trim();
-    const cleanEmail = email.trim();
-    const cleanPhone = phone?.trim() || null;
+  }): Promise<AuthResult> =>
+    runAuth(async () => {
+      const cleanName = name.trim();
+      const cleanEmail = email.trim();
+      const cleanPhone = phone?.trim() || "";
 
-    const { data, error } = await supabase.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: { data: { name: cleanName, phone: cleanPhone } },
+      if (!cleanName) return { error: "Nama lengkap tidak boleh kosong." };
+      if (!isValidEmail(cleanEmail))
+        return { error: "Masukkan alamat email yang valid." };
+      if (!isValidPhone(cleanPhone))
+        return { error: "Masukkan nomor HP yang valid (8–15 digit)." };
+      if (password.length < 6 || !password.trim()) {
+        return {
+          error: "Password minimal 6 karakter dan tidak boleh hanya spasi.",
+        };
+      }
+
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: { data: { name: cleanName, phone: cleanPhone } },
+      });
+
+      if (error)
+        return {
+          error: translateAuthError(
+            error,
+            "Gagal mendaftar. Silakan coba lagi.",
+          ),
+        };
+
+      if (!data.session) {
+        // Tidak mengirim audit dari klien tanpa sesi terautentikasi.
+        return { error: null, needsEmailConfirmation: true };
+      }
+
+      await applySupabaseSession(data.session);
+      void writeAudit({
+        actorId: data.session.user.id,
+        actorName: cleanName,
+        actorEmail: cleanEmail,
+        action: "register",
+        description: `Registrasi akun baru: ${cleanEmail}`,
+      });
+      return { error: null, needsEmailConfirmation: false };
     });
-
-    if (error) return { error: translateAuthError(error.message) };
-
-    void writeAudit({
-      actorId: data.user?.id,
-      actorName: cleanName,
-      actorEmail: cleanEmail,
-      action: "register",
-      description: `Registrasi akun baru: ${cleanEmail}`,
-    });
-
-    if (!data.session) {
-      return { error: null, needsEmailConfirmation: true };
-    }
-
-    await applySupabaseSession(data.session);
-    return { error: null, needsEmailConfirmation: false };
-  };
 
   const updateProfile = async (data: {
     name?: string;
@@ -430,27 +641,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     avatar?: string;
   }) => {
     const nextName = data.name !== undefined ? data.name.trim() : undefined;
-    const nextEmail = data.email !== undefined ? data.email.trim() : undefined;
     const nextPhone =
       data.phone !== undefined ? data.phone.trim() || null : undefined;
-    const nextAvatar = data.avatar !== undefined ? data.avatar : undefined;
+    const nextAvatar =
+      data.avatar !== undefined ? data.avatar.trim() : undefined;
 
-    if (nextName !== undefined) setUserName(nextName);
-    if (nextEmail !== undefined) setUserEmail(nextEmail);
-    if (nextPhone !== undefined) setUserPhone(nextPhone);
-    if (nextAvatar !== undefined) setAvatarUri(nextAvatar);
-
-    if (userId) {
-      const updates: Record<string, string | null> = {};
-      if (nextName !== undefined) updates.name = nextName;
-      if (nextEmail !== undefined) updates.email = nextEmail;
-      if (nextPhone !== undefined) updates.phone = nextPhone;
-      if (nextAvatar !== undefined) updates.avatar_url = nextAvatar;
-
-      if (Object.keys(updates).length > 0) {
-        await supabase.from("profiles").update(updates).eq("id", userId);
-      }
+    if (!userId || currentUserId.current !== userId)
+      throw new Error("Silakan masuk kembali.");
+    if (data.email !== undefined && data.email.trim() !== userEmail) {
+      throw new Error("Email akun tidak dapat diubah melalui profil.");
     }
+    if (nextName !== undefined && !nextName)
+      throw new Error("Nama lengkap tidak boleh kosong.");
+    if (nextPhone !== undefined && (!nextPhone || !isValidPhone(nextPhone))) {
+      throw new Error("Masukkan nomor HP yang valid (8–15 digit).");
+    }
+    if (nextAvatar !== undefined && !isValidAvatar(nextAvatar)) {
+      throw new Error("URL foto profil harus menggunakan HTTPS yang valid.");
+    }
+
+    const updates: Record<string, string | null> = {};
+    if (nextName !== undefined) updates.name = nextName;
+    if (nextPhone !== undefined) updates.phone = nextPhone;
+    if (nextAvatar !== undefined) updates.avatar_url = nextAvatar;
+
+    if (Object.keys(updates).length > 0) {
+      const { data: updated, error } = await supabase
+        .from("profiles")
+        .update(updates)
+        .eq("id", userId)
+        .select("id")
+        .single();
+      if (error || !updated)
+        throw new Error(
+          translateAuthError(
+            error,
+            "Gagal menyimpan profil. Periksa akses dan coba lagi.",
+          ),
+        );
+    }
+    if (currentUserId.current !== userId) return;
+    if (nextName !== undefined) setUserName(nextName);
+    if (nextPhone !== undefined) setUserPhone(nextPhone);
+    if (nextAvatar !== undefined) setAvatarUri(nextAvatar || DEFAULT_AVATAR);
   };
 
   const logout = async () => {
@@ -465,15 +698,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     }
     try {
-      await supabase.auth.signOut();
-    } finally {
-      setIsLoggedIn(false);
-      setUserId(null);
-      setUserEmail(null);
-      setUserName(null);
-      setUserPhone(null);
-      setUserRole("user");
-      setAvatarUri(DEFAULT_AVATAR);
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      if (error) throw error;
+      await applySupabaseSession(null);
+    } catch (error) {
+      throw new Error(
+        translateAuthError(error, "Gagal keluar. Silakan coba lagi."),
+      );
     }
   };
 
@@ -490,7 +721,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isSuperAdmin,
         isAdminOrAbove,
         avatarUri,
-        login,
         loginWithEmail,
         loginWithGoogle,
         registerWithEmail,

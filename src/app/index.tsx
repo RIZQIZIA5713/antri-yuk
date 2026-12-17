@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -60,16 +60,16 @@ export default function WelcomeScreen() {
   const [slideIndex, setSlideIndex] = useState(0);
 
   // Animasi masuk layar
-  const heroOpacity = useRef(new Animated.Value(0)).current;
-  const heroTranslateY = useRef(new Animated.Value(18)).current;
-  const textOpacity = useRef(new Animated.Value(0)).current;
-  const textTranslateY = useRef(new Animated.Value(16)).current;
+  const [heroOpacity] = useState(() => new Animated.Value(0));
+  const [heroTranslateY] = useState(() => new Animated.Value(18));
+  const [textOpacity] = useState(() => new Animated.Value(0));
+  const [textTranslateY] = useState(() => new Animated.Value(16));
 
   // Animasi berkelanjutan (floating ilustrasi, tiket, & pulse badge)
-  const sceneFloatAnim = useRef(new Animated.Value(0)).current;
-  const ticketFloatAnim = useRef(new Animated.Value(0)).current;
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const btnScale = useRef(new Animated.Value(1)).current;
+  const [sceneFloatAnim] = useState(() => new Animated.Value(0));
+  const [ticketFloatAnim] = useState(() => new Animated.Value(0));
+  const [pulseAnim] = useState(() => new Animated.Value(1));
+  const [btnScale] = useState(() => new Animated.Value(1));
 
   useEffect(() => {
     if (isReady && isLoggedIn) {

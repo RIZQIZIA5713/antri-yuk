@@ -95,14 +95,20 @@ export default function RegisterScreen() {
       <StatusBar barStyle="dark-content" />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "web" ? undefined : "padding"}
       >
         <ScrollView
+          style={{ flex: 1 }}
           contentContainerStyle={[
             commonStyles.container,
-            { flexGrow: 1, justifyContent: "center" },
+            {
+              flexGrow: 1,
+              justifyContent: focused ? "flex-start" : "center",
+              paddingBottom: 24,
+            },
           ]}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View

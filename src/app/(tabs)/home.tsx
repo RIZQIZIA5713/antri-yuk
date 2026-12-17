@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -9,9 +9,11 @@ import {
   StatusBar,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { colors, commonStyles } from "../../styles/theme";
-import { places, type PlaceItem } from "../../data/places";
+import type { PlaceItem } from "../../data/places";
+
+import { fetchPlacesWithServices } from "../../services/antriyukApi";
 
 type ExtendedPlaceItem = PlaceItem & {
   rating?: string | number;
@@ -30,6 +32,19 @@ export default function HomeScreen() {
   const [selectedCategory, setSelectedCategory] = useState<string>("Semua");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
+  const [places, setPlaces] = useState<PlaceItem[]>([]);
+  const [loadError, setLoadError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    fetchPlacesWithServices().then((rows) => {
+      if (active) { setPlaces(rows); setLoadError(""); setLoaded(true); }
+    }).catch(() => {
+      if (active) { setPlaces([]); setLoadError("Gagal memuat tempat pelayanan. Coba kembali."); setLoaded(true); }
+    });
+    return () => { active = false; };
+  }, []));
+
   const filteredPlaces = useMemo(() => {
     return (places as ExtendedPlaceItem[]).filter((place) => {
       const matchCategory =
@@ -45,7 +60,7 @@ export default function HomeScreen() {
 
       return matchCategory && matchQuery;
     });
-  }, [selectedCategory, searchQuery]);
+  }, [places, selectedCategory, searchQuery]);
 
   const handleOpenPlace = (place: ExtendedPlaceItem) => {
     router.push({
@@ -261,12 +276,13 @@ export default function HomeScreen() {
           })}
         </View>
 
-        {/* Tempat Pelayanan Terdekat */}
+        {/* Tempat Pelayanan */}
         <Text style={[commonStyles.cardTitle, { marginBottom: 12 }]}>
-          Tempat Pelayanan Terdekat
+          Tempat Pelayanan
         </Text>
 
         <View style={{ gap: 12 }}>
+          {!loaded ? <Text>Memuat tempat pelayanan...</Text> : loadError ? <Text>{loadError}</Text> : filteredPlaces.length === 0 ? <Text>Tempat pelayanan tidak ditemukan.</Text> : null}
           {filteredPlaces.map((place, idx) => (
             <Pressable
               key={`${String(place.id)}-${idx}`}
@@ -336,7 +352,7 @@ export default function HomeScreen() {
                     marginTop: 3,
                   }}
                 >
-                  ★ {place.rating ?? "4.8"} • {place.services?.length ?? 3}{" "}
+                  {place.services.length}{" "}
                   layanan
                 </Text>
 
@@ -365,7 +381,7 @@ export default function HomeScreen() {
                       marginLeft: 6,
                     }}
                   >
-                    {place.distance ?? "1.2 km"}
+                    {place.address}
                   </Text>
                 </View>
               </View>

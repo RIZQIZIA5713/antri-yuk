@@ -1,8 +1,6 @@
-import { useEffect } from "react";
-import { Tabs, useRouter } from "expo-router";
+import { Tabs } from "expo-router";
 import { View, type ColorValue } from "react-native";
 import { colors } from "../../styles/theme";
-import { useAuth } from "../../context/AuthContext";
 
 type TabName = "home" | "queues" | "history" | "profile";
 
@@ -203,19 +201,6 @@ function TabIcon({
 }
 
 export default function TabsLayout() {
-  const router = useRouter();
-  const { isLoggedIn } = useAuth();
-
-  useEffect(() => {
-    if (!isLoggedIn) {
-      router.replace("/login");
-    }
-  }, [isLoggedIn, router]);
-
-  if (!isLoggedIn) {
-    return null;
-  }
-
   return (
     <Tabs
       screenOptions={{

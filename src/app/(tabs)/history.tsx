@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import type { Queue } from "../../data/queues";
-import { deleteQueueTicket, fetchQueues } from "../../services/antriyukApi";
+import { deleteOwnQueueTicket, fetchQueues } from "../../services/antriyukApi";
 import { useAuth } from "../../context/AuthContext";
 import { colors, commonStyles } from "../../styles/theme";
 import QueueTicketCard from "../../components/QueueTicketCard";
@@ -71,7 +71,7 @@ export default function HistoryScreen() {
   const executeDelete = async (item: Queue) => {
     setDeletingId(item.id);
     try {
-      await deleteQueueTicket(item.id);
+      await deleteOwnQueueTicket(item.id, userId);
       setItems((prev) => prev.filter((q) => q.id !== item.id));
     } catch (err: any) {
       const msg = err?.message || "Gagal menghapus riwayat antrean.";

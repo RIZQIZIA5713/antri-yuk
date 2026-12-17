@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -10,27 +10,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { colors, commonStyles } from "../styles/theme";
-import { getPlaceById, type PlaceItem } from "../data/places";
+import type { PlaceItem } from "../data/places";
+import { fetchPlaceById } from "../services/antriyukApi";
 
-type ExtendedPlace = PlaceItem & {
-  rating?: string | number;
-  reviewsCount?: number;
-  hours?: string;
-  queueCount?: number;
-  description?: string;
-  services?: Array<{
-    id?: string | number;
-    name: string;
-    duration?: string;
-    queueCount?: number;
-  }>;
-};
-
-const DEFAULT_SERVICES = [
-  { id: "srv-1", name: "Layanan Utama", duration: "± 15 menit", queueCount: 4 },
-  { id: "srv-2", name: "Konsultasi & Cek", duration: "± 20 menit", queueCount: 2 },
-  { id: "srv-3", name: "Layanan Cepat", duration: "± 10 menit", queueCount: 1 },
-];
+type ExtendedPlace = PlaceItem & { rating?: string | number; reviewsCount?: number; queueCount?: number };
 
 export default function DetailScreen() {
   const router = useRouter();
@@ -40,16 +23,22 @@ export default function DetailScreen() {
   const [activeTab, setActiveTab] = useState<"layanan" | "informasi">("layanan");
   const [isFavorite, setIsFavorite] = useState(false);
 
-  const place = useMemo<ExtendedPlace | undefined>(() => {
-    if (!rawId) return undefined;
-    return getPlaceById(String(rawId)) as ExtendedPlace | undefined;
+  const [place, setPlace] = useState<ExtendedPlace | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => {
+    let active = true;
+    fetchPlaceById(rawId).then((row) => {
+      if (active) { setPlace(row); setLoaded(true); setLoadError(""); }
+    }).catch(() => {
+      if (active) { setPlace(null); setLoaded(true); setLoadError("Gagal memuat tempat pelayanan."); }
+    });
+    return () => { active = false; };
   }, [rawId]);
-
-  const serviceList =
-    place?.services && place.services.length > 0 ? place.services : DEFAULT_SERVICES;
+  const serviceList = place?.services ?? [];
 
   const handleSelectService = (serviceName: string) => {
-    if (!place) return;
+    if (!place || !place.isOpen) return;
     router.push({
       pathname: "/booking",
       params: {
@@ -64,7 +53,7 @@ export default function DetailScreen() {
       <SafeAreaView style={commonStyles.screen} edges={["top"]}>
         <View style={[commonStyles.container, { flex: 1, justifyContent: "center" }]}>
           <View style={commonStyles.card}>
-            <Text style={commonStyles.cardTitle}>Tempat tidak ditemukan</Text>
+            <Text style={commonStyles.cardTitle}>{!loaded ? "Memuat tempat..." : loadError || "Tempat tidak ditemukan"}</Text>
             <Text style={[commonStyles.cardText, { marginTop: 6 }]}>
               Data tempat pelayanan belum tersedia atau ID tidak valid.
             </Text>
@@ -184,14 +173,13 @@ export default function DetailScreen() {
           </View>
 
           <Text style={[commonStyles.cardText, { marginTop: 8 }]}>
-            ★ {place.rating ?? "4.8"} ({place.reviewsCount ?? 95} ulasan) •{" "}
-            {place.queueCount ?? 5} antrean
+            {place.services.reduce((sum, svc) => sum + svc.queueCount, 0)} antrean
           </Text>
           <Text style={[commonStyles.cardText, { marginTop: 4 }]}>
             📍 {place.address}
           </Text>
           <Text style={[commonStyles.cardText, { marginTop: 4 }]}>
-            🕒 {place.hours ?? "08.00 - 21.00 (Setiap hari)"}
+            🕒 {place.hours ?? "Jam layanan belum tersedia"}
           </Text>
 
           {/* Tab Layanan / Informasi */}
@@ -303,7 +291,7 @@ export default function DetailScreen() {
                           marginTop: 2,
                         }}
                       >
-                        {srv.queueCount ?? 2} antrean • {srv.duration ?? "± 15 menit"}
+                        {srv.queueCount} antrean • ± {srv.estimatedMinutes} menit
                       </Text>
                     </View>
 

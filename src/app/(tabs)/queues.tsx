@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -12,7 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { colors, commonStyles } from "../../styles/theme";
 import { useAuth } from "../../context/AuthContext";
-import { deleteQueueTicket, fetchQueues } from "../../services/antriyukApi";
+import { deleteOwnQueueTicket, fetchQueues } from "../../services/antriyukApi";
 import type { Queue } from "../../data/queues";
 
 export default function QueuesScreen() {
@@ -21,15 +21,27 @@ export default function QueuesScreen() {
   const [activeTab, setActiveTab] = useState<"Aktif" | "Selesai">("Aktif");
   const [allQueues, setAllQueues] = useState<Queue[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reload, setReload] = useState(0);
+  const deleteLock = useRef(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useFocusEffect(
     useCallback(() => {
+      // Ulangi pemuatan saat pengguna menekan Coba Lagi.
+      void reload;
       let active = true;
       setLoading(true);
+      setLoadError("");
       fetchQueues(userId)
         .then((data) => {
           if (active) setAllQueues(data);
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            setAllQueues([]);
+            setLoadError(error instanceof Error ? error.message : "Gagal memuat antrean.");
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -37,7 +49,7 @@ export default function QueuesScreen() {
       return () => {
         active = false;
       };
-    }, [userId]),
+    }, [userId, reload]),
   );
 
   const items = useMemo(() => {
@@ -52,9 +64,11 @@ export default function QueuesScreen() {
   }, [activeTab, allQueues]);
 
   const executeDelete = async (item: Queue) => {
+    if (deleteLock.current || !userId) return;
+    deleteLock.current = true;
     setDeletingId(item.id);
     try {
-      await deleteQueueTicket(item.id);
+      await deleteOwnQueueTicket(item.id, userId);
       setAllQueues((prev) => prev.filter((q) => q.id !== item.id));
     } catch (err: any) {
       const msg = err?.message || "Gagal menghapus antrean.";
@@ -64,6 +78,7 @@ export default function QueuesScreen() {
         Alert.alert("Gagal Hapus", msg);
       }
     } finally {
+      deleteLock.current = false;
       setDeletingId(null);
     }
   };
@@ -161,6 +176,16 @@ export default function QueuesScreen() {
         {loading ? (
           <View style={[commonStyles.card, { alignItems: "center", paddingVertical: 28 }]}>
             <Text style={commonStyles.cardText}>Memuat data antrean...</Text>
+          </View>
+        ) : loadError ? (
+          <View style={[commonStyles.card, { gap: 12 }]}>
+            <Text style={{ color: colors.dangerText }}>{loadError}</Text>
+            <Pressable
+              style={commonStyles.secondaryButton}
+              onPress={() => setReload((prev) => prev + 1)}
+            >
+              <Text style={commonStyles.secondaryButtonText}>Coba Lagi</Text>
+            </Pressable>
           </View>
         ) : items.length === 0 ? (
           <View style={[commonStyles.card, { alignItems: "center", paddingVertical: 30 }]}>
@@ -321,7 +346,7 @@ export default function QueuesScreen() {
                     >
                       <Pressable
                         onPress={() => handleDelete(item)}
-                        disabled={deletingId === item.id}
+                        disabled={deletingId !== null}
                         style={({ pressed }) => ({
                           flexDirection: "row",
                           alignItems: "center",

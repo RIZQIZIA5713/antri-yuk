@@ -16,6 +16,13 @@ export const colors = {
   textLight: "#879489",
   border: "#E6DFCE",
   borderStrong: "#D5CCB6",
+  accentYellow: "#92700C",
+  accentYellowSoft: "#F7EBB8",
+  primaryBright: "#263B28",
+  successLight: "#E3F5EA",
+  success: "#1E7A46",
+  dangerLight: "#FDECEC",
+  danger: "#C53030",
 };
 
 export const commonStyles = StyleSheet.create({
@@ -90,4 +97,32 @@ export const commonStyles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
   },
+
+  // Compatibility styles
+  title: {
+    fontSize: 24,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  cardElevated: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: "#000000",
+    shadowOffset: {
+      width: 0,
+      height: 2,
+    },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
 });
+

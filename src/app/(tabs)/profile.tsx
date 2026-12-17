@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   View,
   Text,
   ScrollView,
   Pressable,
-  Switch,
+  KeyboardAvoidingView,
+  Platform,
   StatusBar,
   Modal,
   TextInput,
@@ -14,25 +15,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { colors, commonStyles } from "../../styles/theme";
 import { useAuth } from "../../context/AuthContext";
-
-type FlexibleAuth = {
-  user?: { name?: string; email?: string; phone?: string; avatarUri?: string };
-  userName?: string | null;
-  userEmail?: string | null;
-  userPhone?: string | null;
-  avatarUri?: string;
-  userRole?: string;
-  isSuperAdmin?: boolean;
-  isAdminOrAbove?: boolean;
-  updateProfile?: (data: {
-    name?: string;
-    email?: string;
-    phone?: string;
-    avatarUri?: string;
-  }) => void;
-  login?: (name?: string, phone?: string, email?: string) => void;
-  logout?: () => Promise<void> | void;
-};
 
 type InfoModalKey = "info" | "edit" | "faq" | "privacy" | "terms" | null;
 
@@ -44,36 +26,27 @@ const AVATAR_PRESETS = [
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const auth = useAuth() as unknown as FlexibleAuth;
+  const auth = useAuth();
 
-  const initialName = auth.user?.name || auth.userName || "Pengguna AntriYuk";
-  const initialEmail =
-    auth.user?.email || auth.userEmail || "pengguna@email.com";
-  const initialPhone =
-    auth.user?.phone || auth.userPhone || "+62 812 3456 7890";
-  const initialAvatar = auth.user?.avatarUri || auth.avatarUri || "";
+  const initialName = auth.userName || "Pengguna AntriYuk";
+  const initialEmail = auth.userEmail || "";
+  const initialPhone = auth.userPhone || "";
+  const initialAvatar = auth.avatarUri || "";
 
-  const [profileName, setProfileName] = useState(initialName);
-  const [profileEmail, setProfileEmail] = useState(initialEmail);
-  const [profilePhone, setProfilePhone] = useState(initialPhone);
-  const [profileAvatar, setProfileAvatar] = useState(initialAvatar);
+  const profileName = initialName;
+  const profileEmail = initialEmail;
+  const profilePhone = initialPhone;
+  const profileAvatar = initialAvatar;
 
   const [draftName, setDraftName] = useState(initialName);
-  const [draftEmail, setDraftEmail] = useState(initialEmail);
   const [draftPhone, setDraftPhone] = useState(initialPhone);
   const [draftAvatar, setDraftAvatar] = useState(initialAvatar);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [notifEnabled, setNotifEnabled] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<InfoModalKey>(null);
-
-  useEffect(() => {
-    if (auth.userName) setProfileName(auth.userName);
-    if (auth.userEmail) setProfileEmail(auth.userEmail);
-    if (auth.userPhone) setProfilePhone(auth.userPhone);
-    if (auth.avatarUri) setProfileAvatar(auth.avatarUri);
-  }, [auth.userName, auth.userEmail, auth.userPhone, auth.avatarUri]);
 
   const openAccountInfoModal = () => {
     setActiveModal("info");
@@ -81,16 +54,16 @@ export default function ProfileScreen() {
 
   const openEditProfileModal = () => {
     setDraftName(profileName);
-    setDraftEmail(profileEmail);
     setDraftPhone(profilePhone);
     setDraftAvatar(profileAvatar);
     setFormError(null);
     setActiveModal("edit");
   };
 
-  const handleSaveAccount = () => {
+  const handleSaveAccount = async () => {
+    if (isSaving) return;
+    setFormError(null);
     const cleanName = draftName.trim();
-    const cleanEmail = draftEmail.trim();
     const cleanPhone = draftPhone.trim();
     const cleanAvatar = draftAvatar.trim();
 
@@ -98,50 +71,66 @@ export default function ProfileScreen() {
       setFormError("Nama lengkap tidak boleh kosong.");
       return;
     }
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      setFormError("Masukkan alamat email yang valid.");
-      return;
-    }
     if (!cleanPhone) {
       setFormError("Nomor HP tidak boleh kosong.");
       return;
     }
 
-    setProfileName(cleanName);
-    setProfileEmail(cleanEmail);
-    setProfilePhone(cleanPhone);
-    setProfileAvatar(cleanAvatar);
-    setFormError(null);
-
-    if (auth.updateProfile) {
-      auth.updateProfile({
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        avatarUri: cleanAvatar || undefined,
-      });
-    } else if (auth.login) {
-      auth.login(cleanName, cleanPhone, cleanEmail);
+    if (
+      !/^\+?\d[\d\s()-]*$/.test(cleanPhone) ||
+      !/^\+?\d{8,15}$/.test(cleanPhone.replace(/[\s()-]/g, ""))
+    ) {
+      setFormError("Masukkan nomor HP yang valid (8–15 digit).");
+      return;
     }
 
-    setFeedbackBanner("Profil berhasil diperbarui.");
-    setActiveModal(null);
-  };
+    if (cleanAvatar) {
+      try {
+        const url = new URL(cleanAvatar);
+        if (
+          url.protocol !== "https:" ||
+          !url.hostname ||
+          url.username ||
+          url.password
+        ) {
+          throw new Error("Invalid URL");
+        }
+      } catch {
+        setFormError("URL foto profil harus menggunakan HTTPS yang valid.");
+        return;
+      }
+    }
 
-  const handleToggleNotif = (nextValue: boolean) => {
-    setNotifEnabled(nextValue);
-    setFeedbackBanner(
-      nextValue
-        ? "Notifikasi panggilan giliran diaktifkan."
-        : "Notifikasi panggilan giliran dimatikan.",
-    );
+    setIsSaving(true);
+    try {
+      await auth.updateProfile({
+        name: cleanName,
+        phone: cleanPhone,
+        avatar: cleanAvatar,
+      });
+      setFormError(null);
+      setFeedbackBanner("Profil berhasil diperbarui.");
+      setActiveModal(null);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Gagal memperbarui profil.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleLogout = async () => {
-    if (auth.logout) {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
       await auth.logout();
+      router.replace("/login");
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : "Gagal keluar.");
+    } finally {
+      setIsLoggingOut(false);
     }
-    router.replace("/login");
   };
 
   return (
@@ -251,7 +240,7 @@ export default function ProfileScreen() {
           </Pressable>
         </View>
 
-        {/* 5 Opsi Interaktif */}
+        {/* Opsi Interaktif */}
         <View
           style={[
             commonStyles.card,
@@ -303,7 +292,7 @@ export default function ProfileScreen() {
             </Pressable>
           ) : null}
 
-          {/* 1. Informasi Akun (Buka Ringkasan Info Akun) */}
+          {/* Informasi Akun */}
           <Pressable
             onPress={openAccountInfoModal}
             style={{
@@ -329,37 +318,7 @@ export default function ProfileScreen() {
             <Text style={{ color: colors.textLight, fontSize: 16 }}>›</Text>
           </Pressable>
 
-          {/* 2. Notifikasi */}
-          <View
-            style={{
-              paddingHorizontal: 16,
-              paddingVertical: 12,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              borderBottomWidth: 1,
-              borderBottomColor: colors.border,
-            }}
-          >
-            <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
-            >
-              <Text style={{ fontSize: 15 }}>🔔</Text>
-              <Text
-                style={{ fontSize: 14, color: colors.text, fontWeight: "600" }}
-              >
-                Notifikasi
-              </Text>
-            </View>
-            <Switch
-              value={notifEnabled}
-              onValueChange={handleToggleNotif}
-              trackColor={{ false: colors.borderStrong, true: colors.primary }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          {/* 3. Bantuan & FAQ */}
+          {/* Bantuan & FAQ */}
           <Pressable
             onPress={() => setActiveModal("faq")}
             style={{
@@ -389,7 +348,7 @@ export default function ProfileScreen() {
             <Text style={{ color: colors.textLight, fontSize: 16 }}>›</Text>
           </Pressable>
 
-          {/* 4. Kebijakan Privasi */}
+          {/* Kebijakan Privasi */}
           <Pressable
             onPress={() => setActiveModal("privacy")}
             style={{
@@ -415,7 +374,7 @@ export default function ProfileScreen() {
             <Text style={{ color: colors.textLight, fontSize: 16 }}>›</Text>
           </Pressable>
 
-          {/* 5. Syarat & Ketentuan */}
+          {/* Syarat & Ketentuan */}
           <Pressable
             onPress={() => setActiveModal("terms")}
             style={{
@@ -465,9 +424,14 @@ export default function ProfileScreen() {
         {/* Tombol Keluar */}
         <Pressable
           onPress={handleLogout}
+          disabled={isLoggingOut}
           style={[
             commonStyles.secondaryButton,
-            { borderColor: colors.border, marginTop: 4 },
+            {
+              borderColor: colors.border,
+              marginTop: 4,
+              opacity: isLoggingOut ? 0.7 : 1,
+            },
           ]}
         >
           <Text
@@ -477,7 +441,7 @@ export default function ProfileScreen() {
               fontWeight: "700",
             }}
           >
-            Keluar
+            {isLoggingOut ? "Memproses..." : "Keluar"}
           </Text>
         </Pressable>
       </ScrollView>
@@ -487,9 +451,12 @@ export default function ProfileScreen() {
         visible={activeModal !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setActiveModal(null)}
+        onRequestClose={() => {
+          if (!isSaving) setActiveModal(null);
+        }}
       >
-        <View
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "web" ? undefined : "padding"}
           style={{
             flex: 1,
             backgroundColor: "rgba(0,0,0,0.45)",
@@ -497,16 +464,22 @@ export default function ProfileScreen() {
             padding: 20,
           }}
         >
-          <View
+          <ScrollView
             style={[
               commonStyles.card,
               {
-                padding: 20,
+                padding: 0,
                 width: "100%",
                 maxWidth: 480,
+                maxHeight: "100%",
                 alignSelf: "center",
+                flexGrow: 0,
+                flexShrink: 1,
               },
             ]}
+            contentContainerStyle={{ padding: 20 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
           >
             {activeModal === "info" ? (
               <>
@@ -568,22 +541,6 @@ export default function ProfileScreen() {
                       {profilePhone}
                     </Text>
                   </View>
-
-                  <View>
-                    <Text style={{ fontSize: 11.5, color: colors.textLight }}>
-                      Notifikasi Giliran
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 14,
-                        fontWeight: "700",
-                        color: colors.text,
-                        marginTop: 2,
-                      }}
-                    >
-                      {notifEnabled ? "Aktif" : "Nonaktif"}
-                    </Text>
-                  </View>
                 </View>
 
                 <View style={{ flexDirection: "row", gap: 10 }}>
@@ -612,7 +569,7 @@ export default function ProfileScreen() {
                     { marginTop: 4, marginBottom: 14 },
                   ]}
                 >
-                  Perbarui nama, email, nomor HP, atau foto profil Anda.
+                  Perbarui nama, nomor HP, atau foto profil Anda.
                 </Text>
 
                 <Text
@@ -634,6 +591,7 @@ export default function ProfileScreen() {
                       <Pressable
                         key={presetUrl}
                         onPress={() => setDraftAvatar(presetUrl)}
+                        disabled={isSaving}
                         style={{
                           borderRadius: 24,
                           padding: 2,
@@ -657,6 +615,7 @@ export default function ProfileScreen() {
                   })}
                   <Pressable
                     onPress={() => setDraftAvatar("")}
+                    disabled={isSaving}
                     style={{
                       height: 48,
                       paddingHorizontal: 12,
@@ -691,6 +650,7 @@ export default function ProfileScreen() {
                 <TextInput
                   value={draftAvatar}
                   onChangeText={setDraftAvatar}
+                  editable={!isSaving}
                   placeholder="https://..."
                   placeholderTextColor={colors.textLight}
                   autoCapitalize="none"
@@ -710,6 +670,7 @@ export default function ProfileScreen() {
                 <TextInput
                   value={draftName}
                   onChangeText={setDraftName}
+                  editable={!isSaving}
                   placeholder="Nama lengkap"
                   placeholderTextColor={colors.textLight}
                   style={[commonStyles.input, { marginBottom: 12 }]}
@@ -723,11 +684,11 @@ export default function ProfileScreen() {
                     marginBottom: 4,
                   }}
                 >
-                  Email
+                  Email (tidak dapat diubah)
                 </Text>
                 <TextInput
-                  value={draftEmail}
-                  onChangeText={setDraftEmail}
+                  value={profileEmail}
+                  editable={false}
                   placeholder="nama@email.com"
                   placeholderTextColor={colors.textLight}
                   keyboardType="email-address"
@@ -748,6 +709,7 @@ export default function ProfileScreen() {
                 <TextInput
                   value={draftPhone}
                   onChangeText={setDraftPhone}
+                  editable={!isSaving}
                   placeholder="+62 812..."
                   placeholderTextColor={colors.textLight}
                   keyboardType="phone-pad"
@@ -773,15 +735,25 @@ export default function ProfileScreen() {
                 <View style={{ flexDirection: "row", gap: 10 }}>
                   <Pressable
                     onPress={() => setActiveModal(null)}
-                    style={[commonStyles.secondaryButton, { flex: 1 }]}
+                    disabled={isSaving}
+                    style={[
+                      commonStyles.secondaryButton,
+                      { flex: 1, opacity: isSaving ? 0.7 : 1 },
+                    ]}
                   >
                     <Text style={commonStyles.secondaryButtonText}>Batal</Text>
                   </Pressable>
                   <Pressable
                     onPress={handleSaveAccount}
-                    style={[commonStyles.button, { flex: 1 }]}
+                    disabled={isSaving}
+                    style={[
+                      commonStyles.button,
+                      { flex: 1, opacity: isSaving ? 0.7 : 1 },
+                    ]}
                   >
-                    <Text style={commonStyles.buttonText}>Simpan</Text>
+                    <Text style={commonStyles.buttonText}>
+                      {isSaving ? "Menyimpan..." : "Simpan"}
+                    </Text>
                   </Pressable>
                 </View>
               </>
@@ -872,8 +844,8 @@ export default function ProfileScreen() {
                 </Pressable>
               </>
             ) : null}
-          </View>
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );

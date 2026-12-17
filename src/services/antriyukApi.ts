@@ -1,5 +1,5 @@
 import { supabase } from "../lib/supabase";
-import { getPlaceById, places as fallbackPlaces, type PlaceItem, type ServiceItem } from "../data/places";
+import { type PlaceItem, type ServiceItem } from "../data/places";
 import type { Queue, QueueStatus } from "../data/queues";
 import type { UserRole } from "../context/AuthContext";
 
@@ -129,47 +129,23 @@ function mapQueue(q: any): Queue {
 }
 
 export async function fetchPlacesWithServices(): Promise<PlaceItem[]> {
-  try {
-    const { data, error } = await supabase
-      .from("places")
-      .select(
-        `
-        id, name, category, address, is_open, image_url, description, hours,
-        services (id, name, queue_count, estimated_minutes)
-      `,
-      )
-      .order("name", { ascending: true });
-
-    if (error) throw error;
-    if (!data || data.length === 0) return fallbackPlaces;
-    return data.map(mapPlace);
-  } catch (err) {
-    console.warn("Gagal ambil places dari Supabase, pakai data lokal:", err);
-    return fallbackPlaces;
-  }
+  const { data, error } = await supabase
+    .from("places")
+    .select("id, name, category, address, is_open, image_url, description, hours, services (id, name, queue_count, estimated_minutes)")
+    .order("name", { ascending: true });
+  if (error) throw error;
+  return (data ?? []).map(mapPlace);
 }
 
-export async function fetchPlaceById(placeId?: string | number): Promise<PlaceItem> {
-  if (!placeId) return fallbackPlaces[0];
-  try {
-    const { data, error } = await supabase
-      .from("places")
-      .select(
-        `
-        id, name, category, address, is_open, image_url, description, hours,
-        services (id, name, queue_count, estimated_minutes)
-      `,
-      )
-      .eq("id", String(placeId))
-      .maybeSingle();
-
-    if (error) throw error;
-    if (!data) return getPlaceById(placeId);
-    return mapPlace(data);
-  } catch (err) {
-    console.warn("Gagal ambil detail place dari Supabase:", err);
-    return getPlaceById(placeId);
-  }
+export async function fetchPlaceById(placeId?: string | number): Promise<PlaceItem | null> {
+  if (!placeId) return null;
+  const { data, error } = await supabase
+    .from("places")
+    .select("id, name, category, address, is_open, image_url, description, hours, services (id, name, queue_count, estimated_minutes)")
+    .eq("id", String(placeId))
+    .maybeSingle();
+  if (error) throw error;
+  return data ? mapPlace(data) : null;
 }
 
 export async function fetchQueues(userId?: string | null): Promise<Queue[]> {
@@ -203,15 +179,16 @@ export async function fetchAllQueuesAdmin(): Promise<(Queue & { userName?: strin
   }));
 }
 
-export async function fetchQueueById(queueId?: string | number): Promise<Queue | null> {
+export async function fetchQueueById(queueId: string | number, userId?: string | null): Promise<Queue | null> {
   const numId = Number(queueId);
-  if (!numId || Number.isNaN(numId)) return null;
+  if (!userId || !Number.isSafeInteger(numId) || numId <= 0) return null;
 
   try {
     const { data, error } = await supabase
       .from("queues")
       .select("*")
       .eq("id", numId)
+      .eq("user_id", userId)
       .maybeSingle();
 
     if (error) throw error;
@@ -229,6 +206,7 @@ export async function takeQueueTicket(params: {
   serviceId: string;
   note?: string;
 }): Promise<Queue> {
+  if (!params.userId) throw new Error("Silakan masuk kembali.");
   const { data, error } = await supabase.rpc("take_queue_ticket", {
     p_user_id: params.userId ?? null,
     p_place_id: params.placeId,
@@ -264,12 +242,14 @@ export async function updateQueueStatusAdmin(
     updates.position = 1;
   }
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("queues")
     .update(updates)
-    .eq("id", queueId);
+    .eq("id", queueId)
+    .select("id")
+    .single();
 
-  if (error) throw error;
+  if (error || !data) throw new Error(error?.message || "Antrean tidak ditemukan atau akses ditolak.");
 
   void logAuditEvent({
     actorId: actor?.id,
@@ -283,13 +263,30 @@ export async function updateQueueStatusAdmin(
   });
 }
 
-export async function cancelQueueTicket(queueId: number): Promise<void> {
-  await updateQueueStatusAdmin(queueId, "Dibatalkan");
+export async function cancelQueueTicket(queueId: number, userId?: string | null): Promise<void> {
+  if (!userId) throw new Error("Silakan masuk kembali.");
+  const { data, error } = await supabase.from("queues")
+    .update({ status: "Dibatalkan", position: 0, estimated_time: 0 })
+    .eq("id", queueId).eq("user_id", userId)
+    .in("status", ["Menunggu", "Dipanggil"]).select("id").single();
+  if (error || !data) throw new Error(error?.message || "Antrean tidak dapat dibatalkan.");
+  void logAuditEvent({ actorId: userId, action: "queue_dibatalkan", targetType: "queue",
+    targetId: String(queueId), description: "Membatalkan tiket sendiri" });
+}
+
+export async function deleteOwnQueueTicket(queueId: number, userId?: string | null): Promise<void> {
+  if (!userId) throw new Error("Silakan masuk kembali.");
+  const { data, error } = await supabase.from("queues").delete()
+    .eq("id", queueId).eq("user_id", userId)
+    .in("status", ["Selesai", "Dibatalkan"]).select("id").single();
+  if (error || !data) throw new Error(error?.message || "Riwayat tidak ditemukan atau akses ditolak.");
+  void logAuditEvent({ actorId: userId, action: "queue_deleted", targetType: "queue",
+    targetId: String(queueId), description: "Menghapus riwayat tiket sendiri" });
 }
 
 export async function deleteQueueTicket(queueId: number): Promise<void> {
-  const { error } = await supabase.from("queues").delete().eq("id", queueId);
-  if (error) throw error;
+  const { data, error } = await supabase.from("queues").delete().eq("id", queueId).select("id").single();
+  if (error || !data) throw new Error(error?.message || "Antrean tidak ditemukan atau akses ditolak.");
 
   void logAuditEvent({
     action: "queue_deleted",

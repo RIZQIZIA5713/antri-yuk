@@ -1,0 +1,232 @@
+-- ARSIP LAMA: JANGAN DIJALANKAN. RLS TERBUKA DAN BELUM MENDUKUNG ADMIN/SUPER ADMIN.
+-- Untuk referensi historis saja; gunakan audit-current-schema.sql untuk pemeriksaan database aktif.
+
+-- ============================================================
+-- AntriYuk - Supabase PostgreSQL Schema & Seed Data
+-- Jalankan seluruh script ini di Supabase -> SQL Editor -> Run
+-- ============================================================
+
+-- 1. TABEL PROFILES (Terhubung ke Supabase Auth users)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null default 'Pengguna AntriYuk',
+  email text,
+  phone text,
+  avatar_url text,
+  role text not null default 'user' check (role in ('user', 'staff')),
+  created_at timestamptz not null default now()
+);
+
+-- 2. TABEL PLACES (Tempat Pelayanan)
+create table if not exists public.places (
+  id text primary key,
+  name text not null,
+  category text not null,
+  address text not null,
+  is_open boolean not null default true,
+  image_url text not null,
+  description text,
+  hours text,
+  created_at timestamptz not null default now()
+);
+
+-- 3. TABEL SERVICES (Layanan per Tempat)
+create table if not exists public.services (
+  id text primary key,
+  place_id text not null references public.places(id) on delete cascade,
+  name text not null,
+  prefix text not null default 'A',
+  queue_count integer not null default 0,
+  estimated_minutes integer not null default 15,
+  created_at timestamptz not null default now()
+);
+
+-- 4. TABEL QUEUES (Tiket Antrean)
+create table if not exists public.queues (
+  id bigserial primary key,
+  user_id uuid references public.profiles(id) on delete set null,
+  place_id text not null references public.places(id) on delete cascade,
+  service_id text not null references public.services(id) on delete cascade,
+  place_name text not null,
+  service_name text not null,
+  ticket_number text not null,
+  current_serving_number text default 'A-001',
+  position integer not null default 1,
+  estimated_time integer not null default 15,
+  status text not null default 'Menunggu'
+    check (status in ('Menunggu', 'Dipanggil', 'Selesai', 'Dibatalkan')),
+  note text,
+  created_at timestamptz not null default now()
+);
+
+-- Index untuk mempercepat query antrean
+create index if not exists idx_services_place_id on public.services(place_id);
+create index if not exists idx_queues_user_id on public.queues(user_id);
+create index if not exists idx_queues_status on public.queues(status);
+
+-- ============================================================
+-- 5. TRIGGER OTOMATIS BUAT PROFILE SAAT USER REGISTER
+-- ============================================================
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+as $$
+begin
+  insert into public.profiles (id, name, email, phone)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data->>'name', split_part(new.email, '@', 1), 'Pengguna AntriYuk'),
+    new.email,
+    new.raw_user_meta_data->>'phone'
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+-- ============================================================
+-- 6. ROW LEVEL SECURITY (RLS)
+-- ============================================================
+alter table public.profiles enable row level security;
+alter table public.places enable row level security;
+alter table public.services enable row level security;
+alter table public.queues enable row level security;
+
+-- Places & Services: semua orang boleh baca
+create policy "Public read places"
+  on public.places for select using (true);
+
+create policy "Public read services"
+  on public.services for select using (true);
+
+-- Profiles: user boleh baca & ubah profilnya sendiri
+create policy "Users can view own profile"
+  on public.profiles for select using (auth.uid() = id);
+
+create policy "Users can update own profile"
+  on public.profiles for update using (auth.uid() = id);
+
+-- Queues: untuk tugas/demo, user terautentikasi maupun anon bisa akses & kelola antrean
+-- (Untuk produksi ketat, ganti `true` dengan `auth.uid() = user_id`)
+create policy "Read queues"
+  on public.queues for select using (true);
+
+create policy "Insert queues"
+  on public.queues for insert with check (true);
+
+create policy "Update queues"
+  on public.queues for update using (true);
+
+create policy "Update services queue_count"
+  on public.services for update using (true);
+
+-- ============================================================
+-- 7. FUNCTION AMBIL ANTREAN ATOMIK (RPC)
+-- ============================================================
+create or replace function public.take_queue_ticket(
+  p_user_id uuid,
+  p_place_id text,
+  p_service_id text,
+  p_note text default null
+)
+returns public.queues
+language plpgsql
+security definer
+as $$
+declare
+  v_place public.places%rowtype;
+  v_service public.services%rowtype;
+  v_next_count integer;
+  v_ticket_num text;
+  v_result public.queues%rowtype;
+begin
+  select * into v_place from public.places where id = p_place_id;
+  select * into v_service from public.services where id = p_service_id and place_id = p_place_id;
+
+  if not found then
+    raise exception 'Tempat atau layanan tidak ditemukan';
+  end if;
+
+  v_next_count := v_service.queue_count + 1;
+  update public.services
+    set queue_count = v_next_count
+    where id = p_service_id;
+
+  v_ticket_num := v_service.prefix || '-' || lpad(v_next_count::text, 3, '0');
+
+  insert into public.queues (
+    user_id, place_id, service_id,
+    place_name, service_name,
+    ticket_number, current_serving_number,
+    position, estimated_time, status, note
+  )
+  values (
+    p_user_id, v_place.id, v_service.id,
+    v_place.name, v_service.name,
+    v_ticket_num, v_service.prefix || '-001',
+    v_next_count, v_service.estimated_minutes, 'Menunggu', p_note
+  )
+  returning * into v_result;
+
+  return v_result;
+end;
+$$;
+
+-- ============================================================
+-- 8. SEED DATA AWAL (Sesuai src/data/places.ts & queues.ts)
+-- ============================================================
+insert into public.places (id, name, category, address, is_open, image_url, description, hours)
+values
+  (
+    'klinik-sehat-prima',
+    'Klinik Sehat Prima',
+    'Kesehatan',
+    'Jl. Teuku Umar, Banda Aceh',
+    true,
+    'https://images.unsplash.com/photo-1519494026892-80bbd2d6fd0d?auto=format&fit=crop&w=1000&q=80',
+    'Layanan pemeriksaan kesehatan umum, gigi, dan anak dengan jadwal antrean teratur.',
+    '08.00 - 21.00 WIB'
+  ),
+  (
+    'barbershop-aesthetic',
+    'Barbershop Aesthetic',
+    'Kecantikan',
+    'Jl. T. Nyak Arief, Banda Aceh',
+    true,
+    'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1000&q=80',
+    'Layanan potong rambut dan perawatan rambut dengan estimasi waktu yang jelas.',
+    '10.00 - 22.00 WIB'
+  ),
+  (
+    'bengkel-maju-jaya',
+    'Bengkel Maju Jaya',
+    'Otomotif',
+    'Jl. Moh. Hasan, Banda Aceh',
+    true,
+    'https://images.unsplash.com/photo-1487754180451-c456f719a1fc?auto=format&fit=crop&w=1000&q=80',
+    'Layanan servis berkala dan ganti oli kendaraan tanpa antre menumpuk di bengkel.',
+    '08.00 - 18.00 WIB'
+  )
+on conflict (id) do nothing;
+
+insert into public.services (id, place_id, name, prefix, queue_count, estimated_minutes)
+values
+  ('pemeriksaan-umum', 'klinik-sehat-prima', 'Pemeriksaan Umum', 'A', 5, 15),
+  ('pemeriksaan-gigi', 'klinik-sehat-prima', 'Pemeriksaan Gigi', 'B', 2, 20),
+  ('pemeriksaan-anak', 'klinik-sehat-prima', 'Pemeriksaan Anak', 'C', 1, 20),
+  ('potong-rambut', 'barbershop-aesthetic', 'Potong Rambut', 'D', 3, 15),
+  ('hair-treatment', 'barbershop-aesthetic', 'Hair Treatment', 'E', 2, 30),
+  ('servis-motor', 'bengkel-maju-jaya', 'Servis Motor', 'F', 4, 30),
+  ('ganti-oli', 'bengkel-maju-jaya', 'Ganti Oli', 'G', 2, 15)
+on conflict (id) do nothing;
+
+insert into public.queues (place_id, service_id, place_name, service_name, ticket_number, current_serving_number, position, estimated_time, status)
+values
+  ('klinik-sehat-prima', 'pemeriksaan-umum', 'Klinik Sehat Prima', 'Pemeriksaan Umum', 'A-014', 'A-011', 3, 15, 'Menunggu'),
+  ('barbershop-aesthetic', 'potong-rambut', 'Barbershop Aesthetic', 'Potong Rambut', 'D-008', 'D-008', 0, 0, 'Selesai');
