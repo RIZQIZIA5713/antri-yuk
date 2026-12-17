@@ -11,6 +11,7 @@ import { Platform } from "react-native";
 import type { Session } from "@supabase/supabase-js";
 import * as WebBrowser from "expo-web-browser";
 import { makeRedirectUri } from "expo-auth-session";
+import Constants from "expo-constants";
 import { isRunningInExpoGo } from "expo";
 import { supabase } from "../lib/supabase";
 
@@ -484,13 +485,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { error: null };
       }
 
-      const redirectTo = isRunningInExpoGo()
-        ? makeRedirectUri({ path: "login" })
-        : makeRedirectUri({
-            scheme: "antriyuk",
-            path: "login",
-            native: "antriyuk://login",
-          });
+      let redirectTo: string;
+      if (isRunningInExpoGo()) {
+        const hostUri =
+          Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost;
+        const scheme = hostUri?.includes("on.expo.app") ? "exps" : "exp";
+        redirectTo = hostUri ? `${scheme}://${hostUri}` : makeRedirectUri();
+      } else {
+        redirectTo = makeRedirectUri({
+          scheme: "antriyuk",
+          path: "login",
+          native: "antriyuk://login",
+        });
+      }
 
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -511,10 +518,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { error: "Login Google dibatalkan atau tidak selesai." };
       }
 
-      const normalizeBaseUrl = (url: string) =>
-        url.split(/[?#]/)[0].replace(/\/+$/, "");
-
-      if (normalizeBaseUrl(result.url) !== normalizeBaseUrl(redirectTo)) {
+      const normalizeUrl = (u: string) =>
+        u.split(/[?#]/)[0].replace(/\/+$/, "");
+      if (normalizeUrl(result.url) !== normalizeUrl(redirectTo)) {
         return { error: "Alamat kembali login Google tidak valid." };
       }
 
